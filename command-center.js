@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 //
 // Command Center -- a herdr pane listing the work you have in flight. For now
-// that is your open pull requests, each marked the way herdr-space-topic marks
-// a Space: 📝 approved, ✅ ❌ 🟡 for its checks, 🔀 for merge conflicts, 💬 for
-// unresolved review threads, 🟣 once merged.
+// that is your open pull requests and the ones merged in the last three hours,
+// each marked the way herdr-space-topic marks a Space: 📝 approved, ✅ ❌ 🟡 for
+// its checks, 🔀 for merge conflicts, 💬 for unresolved review threads, 🟣 once
+// merged.
 //
 // herdr runs this in the terminal pane declared in herdr-plugin.toml. It draws
 // the list, refreshes it on a timer, and exits when you quit the pane.
@@ -55,6 +56,9 @@ const DEFAULTS = {
   exclude_repos: [],
   // List draft PRs (dimmed). false leaves them out.
   show_drafts: true,
+  // Also list the PRs `query` finds that were merged in the last this many
+  // hours, marked 🟣, rather than only the open ones. 0 leaves them out.
+  merged_hours: 3,
   // How often the list refreshes by itself. `r` refreshes on demand.
   refresh_seconds: 120,
   // Move the pane along when you switch Space or tab, so it is always in
@@ -118,6 +122,10 @@ function loadConfig() {
   if (typeof cfg.query !== "string" || !cfg.query.trim()) cfg.query = DEFAULTS.query;
   if (!Array.isArray(cfg.exclude_repos)) cfg.exclude_repos = [];
   cfg.show_drafts = cfg.show_drafts !== false;
+  // 0 turns merged PRs off, so it cannot fall back to the default as a
+  // missing value would.
+  const hours = Number(cfg.merged_hours);
+  cfg.merged_hours = hours >= 0 ? hours : DEFAULTS.merged_hours;
   cfg.refresh_seconds = Math.max(30, Number(cfg.refresh_seconds) || DEFAULTS.refresh_seconds);
   cfg.follow = cfg.follow !== false;
   return cfg;
@@ -126,26 +134,25 @@ function loadConfig() {
 // ---------------------------------------------------------------------------
 // Pull requests
 //
-// One GraphQL search fetches every PR with its checks, review decision,
-// mergeability and review threads, so a refresh is a single `gh` call however
-// many PRs there are.
+// One GraphQL request runs two searches, the open PRs and the recently merged
+// ones, and fetches every PR with its checks, review decision, mergeability
+// and review threads, so a refresh is a single `gh` call however many PRs
+// there are.
 // ---------------------------------------------------------------------------
 
-const SEARCH_QUERY = `query($q: String!) {
-  search(query: $q, type: ISSUE, first: 50) {
-    nodes {
-      ... on PullRequest {
-        number title url state isDraft mergeable reviewDecision updatedAt
-        repository { nameWithOwner }
-        headRefName headRepository { nameWithOwner }
-        commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes {
-          ... on CheckRun { status conclusion }
-          ... on StatusContext { state }
-        } } } } } }
-        reviewThreads(first: 100) { nodes { isResolved } }
-      }
-    }
-  }
+const SEARCH_QUERY = `query($q: String!, $merged: String!, $withMerged: Boolean!) {
+  open: search(query: $q, type: ISSUE, first: 50) { nodes { ...pr } }
+  merged: search(query: $merged, type: ISSUE, first: 50) @include(if: $withMerged) { nodes { ...pr } }
+}
+fragment pr on PullRequest {
+  number title url state isDraft mergeable reviewDecision updatedAt
+  repository { nameWithOwner }
+  headRefName headRepository { nameWithOwner }
+  commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes {
+    ... on CheckRun { status conclusion }
+    ... on StatusContext { state }
+  } } } } } }
+  reviewThreads(first: 100) { nodes { isResolved } }
 }`;
 
 // The marks below are herdr-space-topic's, so a PR reads the same in the
@@ -275,6 +282,15 @@ function searchQuery(cfg) {
   return parts.join(" ");
 }
 
+// The search for recently merged PRs: `query` with merged in the last
+// `merged_hours` in place of open. "" when merged PRs are off.
+function mergedQuery(cfg) {
+  if (!cfg.merged_hours) return "";
+  const since = new Date(Date.now() - cfg.merged_hours * 3600000).toISOString().replace(/\.\d+Z$/, "Z");
+  const query = cfg.query.replace(/(^|\s)(is|state):open(?=\s|$)/g, " ").trim();
+  return searchQuery({ ...cfg, query: `${query} is:merged merged:>=${since}` });
+}
+
 // Made-up PRs in made-up repositories, covering every mark, a draft, and ages
 // from minutes to weeks. Newest first, as the search returns them.
 function demoPrs() {
@@ -297,6 +313,7 @@ function demoPrs() {
     pr("acme/api-server", 479, "fix(billing): round invoice totals per line item", 25, { ci: "fail" }),
     pr("acme/web-app", 1290, "feat(dashboard): add a weekly usage chart", 48, { review: "APPROVED", comments: 1 }),
     pr("acme/api-server", 476, "chore(deps): bump the Go toolchain to 1.25", 52, { ci: "pending" }),
+    pr("acme/web-app", 1288, "fix(auth): keep the session when a tab wakes from sleep", 75, { state: "MERGED" }),
     pr("acme/infra", 88, "ci: run the integration tests on arm64 runners", 130, { ci: "pending" }),
     pr("acme/api-server", 471, "perf(search): cache query plans across requests", 190, { review: "APPROVED" }),
     pr("acme/web-app", 1284, "fix(forms): keep focus on the first invalid field", 310, { ci: "fail", comments: 3 }),
@@ -310,7 +327,19 @@ function demoPrs() {
 
 async function fetchPrs(cfg) {
   if (DEMO) return demoPrs();
-  const r = await gh(["api", "graphql", "-f", `query=${SEARCH_QUERY}`, "-f", `q=${searchQuery(cfg)}`]);
+  const merged = mergedQuery(cfg);
+  const r = await gh([
+    "api",
+    "graphql",
+    "-f",
+    `query=${SEARCH_QUERY}`,
+    "-f",
+    `q=${searchQuery(cfg)}`,
+    "-f",
+    `merged=${merged}`,
+    "-F",
+    `withMerged=${!!merged}`,
+  ]);
   let body;
   try {
     body = JSON.parse(r.stdout);
@@ -319,11 +348,20 @@ async function fetchPrs(cfg) {
   }
   if (body.errors?.length) throw new Error(oneLine(body.errors[0].message));
   if (r.error) throw new Error(ghError(r));
-  return (body.data?.search?.nodes || []).filter((n) => n?.number).map(toPr);
+  // A query that already takes in merged PRs finds them in both searches.
+  const byUrl = new Map();
+  for (const node of [...(body.data?.open?.nodes || []), ...(body.data?.merged?.nodes || [])]) {
+    if (node?.number && !byUrl.has(node.url)) byUrl.set(node.url, toPr(node));
+  }
+  const prs = [...byUrl.values()];
+  // The merged PRs take their place among the open ones, newest first. A
+  // query with its own `sort:` keeps its order, with the merged PRs after.
+  if (!/\bsort:/.test(cfg.query)) prs.sort((a, b) => b.updatedAt - a.updatedAt);
+  return prs;
 }
 
-// PRs grouped by repository, in the order the search returned them: the repo
-// with the most recently updated PR comes first.
+// PRs grouped by repository, in the order fetchPrs gave them: the repo with
+// the most recently updated PR comes first.
 function groupByRepo(prs) {
   const groups = new Map();
   for (const pr of prs) {

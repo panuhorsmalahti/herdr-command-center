@@ -11,7 +11,7 @@
 # `sort:`.
 #   query = "is:pr is:open author:@me org:acme"        # one organisation
 #   query = "is:pr is:open review-requested:@me"       # waiting on your review
-#   query = "is:pr author:@me merged:>=2026-10-01"     # recently merged, 🟣
+#   query = "is:pr author:@me merged:>=2026-10-01"     # merged since October, 🟣
 query = "is:pr is:open author:@me archived:false"
 
 # Repositories whose PRs are never listed, as "owner/name". One per line is
@@ -24,6 +24,11 @@ exclude_repos = []
 
 # List draft PRs, dimmed. false leaves them out.
 show_drafts = true
+
+# Also list the PRs `query` finds that were merged in the last this many
+# hours, marked 🟣: the same search with `is:open` swapped for merged. 0 lists
+# open PRs only.
+merged_hours = 3
 
 # How often the list refreshes by itself, in seconds (at least 30). Press `r`
 # in the pane to refresh on demand.

@@ -1,7 +1,7 @@
 # herdr-command-center
 
 > herdr plugin: a pane listing the work you have in flight. For now, your open
-> pull requests, marked the way
+> pull requests and the ones merged in the last three hours, marked the way
 > [herdr-space-topic](https://github.com/panuhorsmalahti/herdr-space-topic)
 > marks a Space.
 
@@ -117,10 +117,13 @@ column no PR uses is left out.
 | 🟡 | checks still running |
 | 🔀 | merge conflicts, shown instead of the CI mark |
 | 💬 | review threads nobody has resolved |
-| 🟣 | merged (only with a `query` that includes merged PRs) |
+| 🟣 | merged in the last three hours, or as long as `merged_hours` says |
 
 Draft PRs are dimmed, or left out with `show_drafts = false`. The column on the right is how long ago each PR was last
 updated.
+
+A merged PR stays in the list for three hours, so the Space that worked on it
+still finds it there. `merged_hours = 0` lists only open PRs.
 
 PRs are grouped by repository. The repository with the most recently updated
 PR comes first, and each group runs newest first.
@@ -139,6 +142,7 @@ cp examples/default-config.toml "$(herdr plugin config-dir phorsmalahti.command-
 | `query` | `"is:pr is:open author:@me archived:false"` | the GitHub search that picks the PRs |
 | `exclude_repos` | `[]` | repositories (`"owner/name"`) whose PRs are never listed |
 | `show_drafts` | `true` | list draft PRs (dimmed); `false` leaves them out |
+| `merged_hours` | `3` | also list PRs merged in the last this many hours (🟣); `0` leaves them out |
 | `refresh_seconds` | `120` | how often the list refreshes by itself (at least 30) |
 | `follow` | `true` | move the pane to the tab you switch to; `false` leaves it put |
 
@@ -147,8 +151,12 @@ cp examples/default-config.toml "$(herdr plugin config-dir phorsmalahti.command-
 ```toml
 query = "is:pr is:open author:@me org:acme"             # one organisation
 query = "is:pr is:open review-requested:@me"            # waiting on your review
-query = "is:pr author:@me merged:>=2026-10-01"          # recently merged, 🟣
+query = "is:pr author:@me merged:>=2026-10-01"          # merged since October, 🟣
 ```
+
+The merged PRs come from the same `query`, with `is:open` swapped for merged
+in the last `merged_hours`. With `review-requested:@me`, say, they are the PRs
+you were asked to review that have since merged.
 
 To hide a few repositories without rewriting the query, list them in
 `exclude_repos`:
@@ -168,10 +176,11 @@ the pane.
 
 ## Notes
 
-- **One call per refresh.** A single GraphQL search through `gh api graphql`
-  fetches every PR together with its checks, review decision, mergeability and
-  review threads. The first 50 PRs are shown, and up to 100 checks and 100
-  review threads are counted per PR.
+- **One call per refresh.** A single GraphQL request through `gh api graphql`
+  runs two searches, the open PRs and the recently merged ones, and fetches
+  every PR together with its checks, review decision, mergeability and review
+  threads. The first 50 PRs of each search are shown, and up to 100 checks and
+  100 review threads are counted per PR.
 - **Offline or logged out**, the pane keeps the last list it had and shows the
   error in its header.
 - **Pane bookkeeping.** The pane records its terminal and process id in
